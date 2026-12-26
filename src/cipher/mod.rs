@@ -71,9 +71,23 @@ impl AnimalCipher {
         writer: &mut W,
         _mode: CipherMode,
     ) -> io::Result<()> {
-        let _patterns = match self.current_dialect {
-            CipherDialect::Cat => &self.cat_patterns,
-            CipherDialect::Dog => &self.dog_patterns,
+        // Four positions each have 64 spellings. Keep the table local to this
+        // message and dialect, and skip its allocation for short inputs.
+        let mut words = if data.len() >= 3 * 64 {
+            vec![String::new(); 4 * 64]
+        } else {
+            Vec::new()
+        };
+        let mut write_word = |bits: u8, position: usize| -> io::Result<()> {
+            if let Some(word) = words.get_mut(position * 64 + usize::from(bits)) {
+                if word.is_empty() {
+                    *word = self.encode_word(bits, position)?;
+                }
+                writer.write_all(word.as_bytes())?;
+            } else {
+                writer.write_all(self.encode_word(bits, position)?.as_bytes())?;
+            }
+            writer.write_all(b" ")
         };
 
         let mut i = 0;
@@ -108,21 +122,10 @@ impl AnimalCipher {
                 }
                 
                 // Encode each group as a word
-                let word1 = self.encode_word(group1, 0)?;
-                writer.write_all(word1.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word2 = self.encode_word(group2, 1)?;
-                writer.write_all(word2.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word3 = self.encode_word(group3, 2)?;
-                writer.write_all(word3.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word4 = self.encode_word(group4, 3)?;
-                writer.write_all(word4.as_bytes())?;
-                writer.write_all(b" ")?;
+                write_word(group1, 0)?;
+                write_word(group2, 1)?;
+                write_word(group3, 2)?;
+                write_word(group4, 3)?;
                 
                 i += 3;
             } else if remaining == 2 {
@@ -150,17 +153,9 @@ impl AnimalCipher {
                 }
                 
                 // Encode each group as a word, including position info
-                let word1 = self.encode_word(group1, 0)?;
-                writer.write_all(word1.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word2 = self.encode_word(group2, 1)?;
-                writer.write_all(word2.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word3 = self.encode_word(group3, 2)?;
-                writer.write_all(word3.as_bytes())?;
-                writer.write_all(b" ")?;
+                write_word(group1, 0)?;
+                write_word(group2, 1)?;
+                write_word(group3, 2)?;
                 
                 i += 2;
             } else {
@@ -182,13 +177,8 @@ impl AnimalCipher {
                 }
                 
                 // Encode each nibble as a word
-                let word1 = self.encode_word(high_bits, 0)?;
-                writer.write_all(word1.as_bytes())?;
-                writer.write_all(b" ")?;
-                
-                let word2 = self.encode_word(low_bits, 1)?;
-                writer.write_all(word2.as_bytes())?;
-                writer.write_all(b" ")?;
+                write_word(high_bits, 0)?;
+                write_word(low_bits, 1)?;
                 
                 i += 1;
             }
@@ -464,6 +454,24 @@ pub type CatCipher = AnimalCipher;
 mod tests {
     use super::*;
     
+
+    #[test]
+    fn long_messages_match_separately_formatted_chunks() -> io::Result<()> {
+        let input: Vec<u8> = (0..=255).cycle().take(1025).collect();
+        for dialect in [CipherDialect::Cat, CipherDialect::Dog] {
+            let formatter = AnimalCipher::new(dialect);
+            for len in [1023, 1024, 1025] {
+                let mut expected = Vec::new();
+                for chunk in input[..len].chunks(3) {
+                    formatter.process_data(chunk, &mut expected, CipherMode::Encrypt)?;
+                }
+                let mut actual = Vec::new();
+                formatter.process_data(&input[..len], &mut actual, CipherMode::Encrypt)?;
+                assert_eq!(actual, expected);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_basic_encryption_decryption() {
